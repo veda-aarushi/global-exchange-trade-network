@@ -278,6 +278,30 @@ V(g)$strength_in  <- strength(g_dir, mode = "in",  weights = E(g_dir)$weight)[V(
 V(g)$between <- betweenness(g, weights = 1 / E(g)$w, directed = FALSE)
 ```
 
+## The two-mode (cultural profile) network
+
+Our second network has **two kinds of vertices**: the `r nrow(att)` countries and six cultural categories from the Hofstede scores: low, mid or high **power distance**, and collectivist, mixed or individualist **individualism**. Each level is a third of our sample. An **edge** links a country to the two categories it belongs to, one for each dimension. (The `A` matrix below also holds income, openness and inequality categories, which the clustering in the Analysis section uses.)
+
+```{r twomode-build}
+# ---- two-mode network: countries x categories ----
+tert3 <- function(x, labs) cut(x, quantile(x, 0:3 / 3), labels = labs, include.lowest = TRUE)
+quart <- function(x, labs) cut(x, quantile(x, 0:4 / 4), labels = labs, include.lowest = TRUE)
+cats <- data.frame(
+  PDI    = tert3(att$pdi,  c("Low power distance", "Mid power distance", "High power distance")),
+  IDV    = tert3(att$idv,  c("Collectivist", "Mixed IDV", "Individualist")),
+  Income = quart(att$gdppc, c("Lower income", "Lower-mid income", "Upper-mid income", "High income")),
+  Open   = tert3(att$openness, c("Closed economy", "Mid openness", "Open economy")))
+A <- do.call(cbind, lapply(cats, function(f) sapply(levels(f), function(l) as.numeric(f == l))))
+A <- cbind(A, `High inequality` = as.numeric(!is.na(att$gini) & att$gini >= 40))
+rownames(A) <- att$iso3
+# the network we plot: countries x the six cultural categories
+cats2 <- cats[c("PDI", "IDV")]
+Ac <- A[, unlist(lapply(cats2, levels))]
+bg <- graph_from_biadjacency_matrix(Ac)               # older igraph: graph_from_incidence_matrix(Ac)
+cat(sprintf("Two-mode network: %d countries, %d categories, %d edges\n",
+            sum(!V(bg)$type), sum(V(bg)$type), ecount(bg)))
+```
+
 # Identifying trading communities
 
 Rather than assigning countries to continents or existing trade blocs, we let the network reveal its own communities. We use the **Louvain algorithm**, which groups countries by maximizing **modularity**: high modularity means connections within communities are denser than a baseline would predict. Louvain can give different answers depending on where it starts, so we run it from `r N_SEEDS` different seeds and keep the best result.
@@ -489,6 +513,68 @@ Economic traits show a more varied pattern. GDP per capita (`r round(res$assorta
 
 NMI adds another distinction. GDP per capita (`r round(nmi_tab$nmi[4], 3)`) and trade openness (`r round(nmi_tab$nmi[5], 3)`) match the trading communities more closely than individualism (`r round(nmi_tab$nmi[2], 3)`) or power distance (`r round(nmi_tab$nmi[1], 3)`), and total GDP (`r round(nmi_tab$nmi[3], 3)`) shows no alignment beyond the randomized baseline. Put together, cultural similarity is more visible in *individual trading relationships*, while economic prosperity and openness are more closely tied to the *overall organization* of trading communities. The two tests aren't contradicting each other; they measure similarity at two different levels.
 
+## Figure 2: Trading communities by cultural profile
+
+This figure is a **3 × 3 cultural profile matrix** built from the two-mode network: each country belongs to one power-distance category (rows) and one individualism category (columns), so it sits in exactly one of nine boxes. Circles are countries, labelled with their country code and coloured by **trading community**: the groups found by Louvain community detection on the 2023 UN Comtrade trade backbone (each country's five strongest trade partners). Inside each box, countries are sorted by community. Each dimension splits our `r nrow(att)` countries into thirds: low, mid and high power distance, and collectivist, mixed and individualist. One dominant colour inside a box would suggest that cultural profile and trading community line up; several colours would suggest that culturally similar countries trade in different groups. Nearly empty boxes are rare combinations of values.
+
+```{r fig2-bipartite, fig.keep = "none"}
+# ---- FIGURE 2: 3 x 3 cultural profile matrix, countries coloured by trading community ----
+pr <- as.integer(cats2$PDI); ic <- as.integer(cats2$IDV)             # 1 = low, 3 = high
+lab9 <- paste(c("Low PD", "Mid PD", "High PD")[pr], c("Collectivist", "Mixed", "Individualist")[ic], sep = " / ")
+prof <- setNames(factor(lab9, levels = unique(lab9[order(pr, ic)])), att$iso3)   # 9 cultural profiles
+tg   <- V(g)$comm[match(att$iso3, V(g)$name)]                                    # trading community
+tab  <- table(Profile = prof, Community = tg)
+
+# layout: one box per profile (rows = power distance, columns = individualism);
+# countries in a grid inside their box, sorted by trading community so colours group together
+ctr <- c(-0.68, 0, 0.68)
+xy <- matrix(NA, nrow(att), 2, dimnames = list(att$iso3, NULL))
+for (cell in split(seq_len(nrow(att)), list(pr, ic), drop = TRUE)) {
+  cell <- cell[order(tg[cell])]; n <- length(cell); j <- seq_len(n) - 1
+  xy[cell, 1] <- ctr[ic[cell[1]]] + (j %% 6 - (min(6, n) - 1) / 2) * 0.1
+  xy[cell, 2] <- ctr[4 - pr[cell[1]]] + ((ceiling(n / 6) - 1) / 2 - j %/% 6) * 0.1
+}
+gcty <- induced_subgraph(bg, which(!V(bg)$type))                    # country vertices only
+vcol <- cols_comm[V(g)$comm[match(V(gcty)$name, V(g)$name)]]
+lcol <- ifelse(colSums(col2rgb(vcol) * c(0.299, 0.587, 0.114)) / 255 > 0.6, "black", "white")
+
+png(file.path(out_dir, "fig_bipartite.png"), width = 4800, height = 3000, res = 300)
+par(mar = c(0.5, 0, 3.5, 0), xpd = NA)
+plot.new(); plot.window(xlim = c(-1.6, 2.6), ylim = c(-1.05, 1.15), asp = 1)
+rect(rep(ctr, each = 3) - 0.33, rep(ctr, 3) - 0.33, rep(ctr, each = 3) + 0.33, rep(ctr, 3) + 0.33,
+     col = "gray95", border = "gray70")
+plot(gcty, add = TRUE, rescale = FALSE, layout = xy[V(gcty)$name, ],
+     vertex.size = 8, vertex.color = vcol, vertex.frame.color = "white",
+     vertex.label = V(gcty)$name, vertex.label.cex = 0.42, vertex.label.font = 2,
+     vertex.label.family = "sans", vertex.label.color = lcol)
+text(-1.05, ctr[3:1], c("Low power distance", "Mid power distance", "High power distance"),
+     adj = c(1, 0.5), cex = 0.8, font = 2, col = "gray20")
+text(ctr, 1.05, c("Collectivist", "Mixed individualism", "Individualist"),
+     adj = c(0.5, 0), cex = 0.8, font = 2, col = "gray20")
+
+# trading-group legend listing every member country (alphabetical)
+lh <- strheight("X", cex = 0.62) * 1.7; yy <- 1.0
+text(1.4, yy, "Country Trading Group", adj = c(0, 1), cex = 0.75)
+text(1.4, yy - 1.1 * lh, "Louvain communities in the 2023 UN Comtrade trade backbone", adj = c(0, 1), cex = 0.58, col = "gray35")
+yy <- yy - 3 * lh
+for (i in seq_len(k)) {
+  txt <- strwrap(paste(sort(V(g)$name[V(g)$comm == i]), collapse = " "), width = 40)
+  points(1.43, yy - lh / 3, pch = 21, bg = cols_comm[i], col = "white", cex = 1.6)
+  text(1.47, yy, paste0(i, ": ", paste(txt, collapse = "\n")), adj = c(0, 1), cex = 0.62)
+  yy <- yy - lh * (length(txt) + 0.6)
+}
+title("Figure 2. Trading-Community Membership by Cultural Profile (Power Distance and Individualism)", adj = 0, line = 2)
+mtext(sprintf("110 countries grouped into thirds on each Hofstede dimension; circle colour shows each country's 2023 trading community."),
+      side = 3, line = 0.6, adj = 0, cex = 0.8, col = "gray30")
+dev.off()
+```
+
+```{r fig2-bipartite-show, echo = FALSE}
+knitr::include_graphics(file.path(out_dir, "fig_bipartite.png"))
+```
+
+The boxes are uneven because the two dimensions are linked: most low-power-distance countries are also individualist. The largest box, `r names(which.max(table(prof)))`, holds `r max(table(prof))` countries from `r sum(tab[which.max(rowSums(tab)), ] > 0)` different trading groups. This box (rich countries such as the USA, Germany, Japan and the Nordic countries) mixes all six trading groups, so sharing a cultural profile clearly does not mean trading in the same group. The collectivist boxes are mixed too: Latin American countries sit next to African and South Asian countries with the same profile. The nearly empty boxes are also telling: very few countries combine individualism with mid or high power distance, so the two cultural dimensions largely move together.
+
 # Analysis
 
 ## Does culture still matter after accounting for economic size and geography?
@@ -499,7 +585,7 @@ The model includes the gaps in power distance, individualism and GDP per capita,
 
 
 ```{r gravity}
-# ---- 12. FIGURE 2: gravity controls (distance, language, colonial ties) ----------
+# ---- 12. FIGURE 3: gravity controls (distance, language, colonial ties) ----------
 d <- as.data.table(as_data_frame(g_full, what = "edges"))
 d[, `:=`(a = pmin(from, to), b = pmax(from, to))]
 d <- merge(d, cep, by = c("a", "b"))
@@ -560,7 +646,7 @@ A country can belong to several categories at once, so we can compare overall pr
 
 
 ```{r twomode}
-# ---- 13. FIGURE 3: two-mode network -> Jaccard -> hierarchical clusters ----------
+# ---- 13. FIGURE 4: two-mode network -> Jaccard -> hierarchical clusters ----------
 # countries (rows) x categories (columns). A country is IN a category or it is not.
 tert3 <- function(x, labs) cut(x, quantile(x, 0:3 / 3), labels = labs, include.lowest = TRUE)
 quart <- function(x, labs) cut(x, quantile(x, 0:4 / 4), labels = labs, include.lowest = TRUE)
@@ -624,7 +710,34 @@ The heatmap shows several distinct blocks of countries with similar profiles. On
 
 Ward's method is designed for Euclidean distances, so as a sensitivity check we re-clustered with average linkage. The two five-cluster solutions agree closely (NMI = `r round(agree, 2)`), so the clusters are not an artifact of the linkage choice.
 
-When we compare these profile clusters with the Louvain trading communities, we find some overlap but not a clean match: countries with similar cultural and economic profiles do not necessarily belong to the same trading community. That fits the NMI results above, where GDP per capita and openness aligned with the communities more than the cultural dimensions did.
+```{r profile-vs-trade}
+# do cultural profiles match trading communities more than chance?
+nmi_pt <- compare(as.integer(prof), tg, method = "nmi")
+nmi_null <- replicate(N_PERM, compare(as.integer(prof), sample(tg), method = "nmi"))
+p_pt   <- mean(nmi_null >= nmi_pt)
+```
+
+```{r fig-profile-mix, fig.keep = "none"}
+# share of each cultural profile's countries that come from each trading group
+png(file.path(out_dir, "fig_profile_mix.png"), width = 2600, height = 1500, res = 300)
+par(mar = c(4, 11, 2.5, 9), xpd = NA)
+barplot(t(prop.table(tab, 1)), horiz = TRUE, col = cols_comm, border = "white", las = 1,
+        names.arg = sprintf("%s (n=%d)", rownames(tab), rowSums(tab)),
+        xlab = "Share of countries from each trading group")
+legend("right", inset = -0.35, legend = comm_info$top, fill = cols_comm, bty = "n", cex = 0.7,
+       title = "Trading group")
+title("Trading-group mix inside each cultural profile", adj = 0)
+dev.off()
+top_share <- apply(prop.table(tab, 1), 1, max)
+```
+
+```{r fig-profile-mix-show, echo = FALSE, out.width = "80%"}
+knitr::include_graphics(file.path(out_dir, "fig_profile_mix.png"))
+```
+
+This chart shows, for each cultural profile, the share of its countries that come from each trading group. If cultural profile decided trading partners, each bar would be almost a single colour. Instead, `r sum(rowSums(tab > 0) >= 3)` of the `r nrow(tab)` profiles include countries from three or more trading groups, and the largest single trading group makes up `r round(100 * min(top_share))`% to `r round(100 * max(top_share))`% of a profile.
+
+Cultural profiles and trading communities overlap more than chance would predict (normalized mutual information = **`r round(nmi_pt, 3)`**, compared with `r round(mean(nmi_null), 3)` when trading groups are shuffled at random; p `r ifelse(p_pt < 0.001, "< 0.001", paste("=", round(p_pt, 3)))`), but only modestly: most trading communities contain countries with quite different cultural profiles. Countries with similar values do not necessarily trade together.
 
 ## How sensitive are our findings to analytical choices?
 
